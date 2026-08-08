@@ -16,6 +16,7 @@
     "format": "biome check --write .",
     "check": "pnpm lint && pnpm check-types && pnpm test && pnpm build",
     "dev:web": "pnpm --filter web dev:bare",
+    "prototype:cashier": "pnpm --filter web dev:bare",
     "db:generate": "pnpm --filter @kastuli/db db:generate",
     "infra:login": "pnpm --filter @kastuli/infra exec alchemy login cloudflare",
     "deploy": "pnpm --filter @kastuli/infra deploy",
