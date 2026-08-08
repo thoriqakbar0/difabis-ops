@@ -3,7 +3,8 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { createDatabase } from "./db.server";
 import { authSchema } from "./db/schema";
-import { normalizeEmail, parseAuthConfig, type AppEnv } from "./env.server";
+import { parseAuthConfig, type AppEnv } from "./env.server";
+import { hasGoogleAccess } from "./google-access.server";
 
 /** Create the request-scoped authentication service. */
 export function createAuth(env: AppEnv) {
@@ -29,10 +30,7 @@ export function createAuth(env: AppEnv) {
       user: {
         create: {
           before(user) {
-            if (
-              !user.emailVerified ||
-              !config.allowedGoogleEmails.has(normalizeEmail(user.email))
-            ) {
+            if (!hasGoogleAccess(user, config.allowedGoogleEmails)) {
               throw APIError.from("FORBIDDEN", {
                 code: "EMAIL_NOT_ALLOWED",
                 message:
@@ -40,6 +38,29 @@ export function createAuth(env: AppEnv) {
               });
             }
             return Promise.resolve({ data: user });
+          },
+        },
+      },
+      session: {
+        create: {
+          async before(session, context) {
+            if (!context) {
+              throw APIError.from("FORBIDDEN", {
+                code: "EMAIL_NOT_ALLOWED",
+                message: "Unable to verify access for this Google account.",
+              });
+            }
+
+            const user = await context.context.internalAdapter.findUserById(
+              session.userId,
+            );
+            if (!hasGoogleAccess(user, config.allowedGoogleEmails)) {
+              throw APIError.from("FORBIDDEN", {
+                code: "EMAIL_NOT_ALLOWED",
+                message:
+                  "This Google account is not allowed to access this store.",
+              });
+            }
           },
         },
       },

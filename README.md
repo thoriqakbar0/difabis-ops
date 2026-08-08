@@ -135,7 +135,7 @@ Review generated SQL before applying it.
 
 ## Security model
 
-Only verified Google accounts listed in `ALLOWED_GOOGLE_EMAILS` may be created. Better Auth keys identity through the provider account, while normalized email addresses control installation access. Secrets belong in `.dev.vars` locally and in Cloudflare Workers secrets in production.
+Only verified Google accounts listed in `ALLOWED_GOOGLE_EMAILS` may create users or new sessions. Better Auth keys identity through the provider account, while normalized email addresses control installation access. After removing an email, delete that user’s existing session records to revoke access immediately. Secrets belong in `.dev.vars` locally and in Cloudflare Workers secrets in production.
 
 ## License
 
