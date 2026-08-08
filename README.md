@@ -2,13 +2,14 @@
 
 Kastuli is an open-source, cloud-first point-of-sale foundation for small shops. The first release focuses on one store: products, stock-on-hand, completed sales, and secure access through allowlisted Google accounts.
 
-> Product management and checkout flows are not implemented yet. This repository provides their data, authentication, API, and deployment foundation—not a production-ready POS.
+> Product management and checkout flows are not implemented yet. The Expo app currently verifies shared API connectivity and includes native authentication plumbing; it is not a production cashier client.
 
 ## Stack
 
 Kastuli is generated with [Better-T-Stack](https://better-t-stack.dev) and records its reproducible configuration in [`bts.jsonc`](bts.jsonc):
 
 - **React Router** web application
+- **Expo Router** native foundation for iOS and Android
 - **Hono** API Worker
 - **tRPC** end-to-end API contracts
 - **Cloudflare Workers and D1**, provisioned with Alchemy
@@ -49,6 +50,7 @@ pnpm install
 ```sh
 cp apps/server/.env.example apps/server/.env
 cp apps/web/.env.example apps/web/.env
+cp apps/native/.env.example apps/native/.env
 cp packages/infra/.env.example packages/infra/.env
 ```
 
@@ -63,6 +65,9 @@ CORS_ORIGIN=http://localhost:5173
 
 # apps/web/.env
 VITE_SERVER_URL=http://localhost:3000
+
+# apps/native/.env
+EXPO_PUBLIC_SERVER_URL=http://localhost:3000
 ```
 
 Add this authorized callback URI in Google Cloud:
@@ -85,7 +90,15 @@ Then start the stack:
 pnpm dev
 ```
 
-Alchemy starts the web application at `http://localhost:5173`, starts the API at `http://localhost:3000`, provisions local D1, and applies the committed migrations.
+Alchemy starts the web application at `http://localhost:5173`, starts the API at `http://localhost:3000`, provisions local D1, and applies the committed migrations. Expo starts Metro alongside the Cloudflare stack.
+
+To start only Expo after the API is already running:
+
+```sh
+pnpm dev:native
+```
+
+Android emulators typically reach the host API through `http://10.0.2.2:3000`; iOS simulators can use `http://localhost:3000`. A physical device requires a separately configured LAN listener or Alchemy tunnel—changing the URL alone does not expose the Worker. Expo Go can exercise the current health screen; future Google sign-in UI should be tested in a development build that owns the fixed `kastuli://` scheme.
 
 ## Deployment
 
@@ -94,6 +107,7 @@ Configure the production values in the same environment files or your deployment
 - `BETTER_AUTH_URL`: canonical API Worker origin
 - `CORS_ORIGIN`: canonical web Worker origin
 - `VITE_SERVER_URL`: canonical API Worker origin
+- `EXPO_PUBLIC_SERVER_URL`: canonical API Worker origin embedded in the Expo app
 - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
 - `ALLOWED_GOOGLE_EMAILS`
 - `BETTER_AUTH_SECRET`
@@ -104,6 +118,8 @@ The production Google callback must use the API origin:
 ```text
 https://YOUR_API_DOMAIN/api/auth/callback/google
 ```
+
+Expo is not deployed by Alchemy. Set `EXPO_PUBLIC_SERVER_URL` before creating an Expo or EAS build.
 
 Deploy both Workers and D1 through Alchemy:
 
@@ -121,7 +137,11 @@ Run the complete local quality gate:
 pnpm check
 ```
 
-This checks Biome, strict TypeScript across every workspace, Vitest, and production builds.
+This checks Biome, strict TypeScript across every workspace, Vitest, and the web and Worker production builds. To verify all Expo bundles after configuring `apps/native/.env`:
+
+```sh
+pnpm --filter native export
+```
 
 After changing `packages/db/src/schema`, generate and review the next additive migration:
 
@@ -136,6 +156,7 @@ The existing `packages/db/src/migrations/0000_minor_mockingbird.sql` is the base
 ```text
 apps/
 ├── web/       React Router UI and typed tRPC client
+├── native/    Expo Router shell, native auth storage, and typed tRPC client
 └── server/    Hono composition root for auth and tRPC
 packages/
 ├── api/       tRPC context, authorization middleware, and routers
@@ -146,7 +167,7 @@ packages/
 └── ui/        Shared styles and future interface primitives
 ```
 
-Better Auth is mounted at `/api/auth/*`; tRPC is mounted at `/trpc/*`. Private procedures derive the user from the incoming Better Auth cookie through shared authorization middleware.
+Better Auth is mounted at `/api/auth/*`; tRPC is mounted at `/trpc/*`. Private procedures derive the user from the incoming Better Auth cookie through shared authorization middleware. The native client stores Better Auth session material in Expo SecureStore and forwards its cookie explicitly on native tRPC requests.
 
 ## Security model
 

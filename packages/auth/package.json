@@ -13,6 +13,7 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
+    "@better-auth/expo": "catalog:",
     "@kastuli/db": "workspace:*",
     "better-auth": "catalog:"
   },

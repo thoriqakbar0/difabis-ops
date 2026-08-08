@@ -1,17 +1,27 @@
+import { expo } from "@better-auth/expo";
 import { createDb } from "@kastuli/db";
 import * as schema from "@kastuli/db/schema/auth";
-import { betterAuth } from "better-auth";
+import {
+  type BetterAuthOptions,
+  type Auth as BetterAuthService,
+  betterAuth,
+} from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 
 import type { AuthConfig } from "./config";
 import { hasGoogleAccess } from "./google-access";
 
-/** Create a request-scoped Better Auth service backed by Cloudflare D1. */
-export function createAuth(config: AuthConfig) {
-  const secure = new URL(config.baseUrl).protocol === "https:";
+type KastuliAuthOptions = BetterAuthOptions & {
+  plugins: [ReturnType<typeof expo>];
+};
 
-  return betterAuth({
+/** Create a request-scoped Better Auth service backed by Cloudflare D1. */
+export function createAuth(
+  config: AuthConfig,
+): BetterAuthService<KastuliAuthOptions> {
+  const secure = new URL(config.baseUrl).protocol === "https:";
+  const options: KastuliAuthOptions = {
     appName: "Kastuli",
     baseURL: config.baseUrl,
     secret: config.secret,
@@ -25,7 +35,8 @@ export function createAuth(config: AuthConfig) {
         clientSecret: config.googleClientSecret,
       },
     },
-    trustedOrigins: [config.baseUrl, config.corsOrigin],
+    trustedOrigins: [config.baseUrl, config.corsOrigin, "kastuli://"],
+    plugins: [expo()],
     advanced: {
       defaultCookieAttributes: {
         httpOnly: true,
@@ -72,7 +83,9 @@ export function createAuth(config: AuthConfig) {
         },
       },
     },
-  });
+  };
+
+  return betterAuth(options);
 }
 
 /** Kastuli's request-scoped Better Auth service type. */
