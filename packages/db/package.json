@@ -1,0 +1,26 @@
+{
+  "name": "@kastuli/db",
+  "type": "module",
+  "exports": {
+    ".": {
+      "default": "./src/index.ts"
+    },
+    "./*": {
+      "default": "./src/*.ts"
+    }
+  },
+  "scripts": {
+    "db:generate": "drizzle-kit generate",
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@kastuli/env": "workspace:*",
+    "dotenv": "catalog:",
+    "drizzle-orm": "^0.45.2"
+  },
+  "devDependencies": {
+    "@kastuli/config": "workspace:*",
+    "drizzle-kit": "^0.31.10",
+    "typescript": "catalog:"
+  }
+}

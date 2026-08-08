@@ -1,67 +1,39 @@
 {
   "name": "kastuli",
-  "description": "Open-source point of sale for small shops, built on Cloudflare.",
-  "cloudflare": {
-    "label": "React Router Framework Starter",
-    "products": [
-      "Workers"
-    ],
-    "categories": [
-      "storage"
-    ],
-    "preview_icon_url": "https://imagedelivery.net/wSMYJvS3Xw-n339CbDyDIA/36a99c4a-8919-4e6e-ac9e-e55974407200/public",
-    "preview_image_url": "https://imagedelivery.net/wSMYJvS3Xw-n339CbDyDIA/65455e96-7992-425f-44e4-30f3e7d7f900/preview",
-    "publish": true
-  },
-  "dependencies": {
-    "@better-auth/drizzle-adapter": "^1.6.23",
-    "better-auth": "^1.6.23",
-    "drizzle-orm": "^0.45.2",
-    "isbot": "5.1.32",
-    "react": "19.2.1",
-    "react-dom": "19.2.1",
-    "react-router": "7.18.2"
-  },
-  "devDependencies": {
-    "@cloudflare/vite-plugin": "1.44.0",
-    "@cloudflare/vitest-pool-workers": "0.18.2",
-    "@react-router/dev": "7.18.2",
-    "@tailwindcss/vite": "4.1.17",
-    "@testing-library/jest-dom": "^7.0.0",
-    "@testing-library/react": "^16.3.2",
-    "@testing-library/user-event": "^14.6.3",
-    "@types/node": "24.10.1",
-    "@types/react": "19.2.7",
-    "@types/react-dom": "19.2.3",
-    "drizzle-kit": "^0.31.10",
-    "jsdom": "^29.1.1",
-    "prettier": "^3.8.4",
-    "tailwindcss": "4.1.17",
-    "typescript": "5.9.3",
-    "vite": "^7.0.0",
-    "vite-tsconfig-paths": "5.1.4",
-    "vitest": "^4.1.9",
-    "wrangler": "4.110.0"
-  },
   "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "type": "module",
   "scripts": {
-    "build": "react-router build",
-    "cf-typegen": "wrangler types && react-router typegen",
-    "check": "pnpm typecheck && pnpm test && pnpm build && wrangler deploy --dry-run",
-    "deploy": "wrangler deploy",
-    "dev": "react-router dev",
-    "preview": "pnpm build && vite preview",
-    "typecheck": "pnpm typegen && tsc -b",
-    "typegen": "wrangler types && react-router typegen",
+    "dev": "pnpm -r dev",
+    "build": "pnpm -r build",
+    "check-types": "pnpm -r check-types",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "wrangler d1 migrations apply kastuli --local"
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "check": "pnpm lint && pnpm check-types && pnpm test && pnpm build",
+    "dev:web": "pnpm --filter web dev:bare",
+    "db:generate": "pnpm --filter @kastuli/db db:generate",
+    "infra:login": "pnpm --filter @kastuli/infra exec alchemy login cloudflare",
+    "deploy": "pnpm --filter @kastuli/infra deploy",
+    "destroy": "pnpm --filter @kastuli/infra destroy"
   },
-  "type": "module",
+  "devDependencies": {
+    "@biomejs/biome": "^2.5.2",
+    "@cloudflare/workers-types": "catalog:",
+    "@kastuli/config": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "^4.1.9"
+  },
+  "packageManager": "pnpm@10.26.2",
+  "description": "Open-source point of sale for small shops, built on Cloudflare.",
   "pnpm": {
     "overrides": {
-      "undici": "7.29.0"
+      "@cloudflare/workers-types": "^5.20260801.1"
     }
   }
 }

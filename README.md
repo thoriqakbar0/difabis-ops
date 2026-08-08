@@ -1,28 +1,31 @@
 # Kastuli
 
-Kastuli is an open-source, cloud-first point-of-sale starter for small shops. The first release focuses on a single store: products, stock-on-hand, sales, and secure access through an allowlisted Google account.
+Kastuli is an open-source, cloud-first point-of-sale foundation for small shops. The first release focuses on one store: products, stock-on-hand, completed sales, and secure access through allowlisted Google accounts.
 
-> The data foundation is initialized. Product management and checkout flows are the next implementation slices; this repository does not yet represent a production-ready POS.
+> Product management and checkout flows are not implemented yet. This repository provides their data, authentication, API, and deployment foundation—not a production-ready POS.
 
-## Why this stack
+## Stack
 
-- **Cloudflare Workers** runs the full-stack application.
-- **Cloudflare D1** stores relational POS and authentication data.
-- **React Router** provides server rendering, routes, and mutations using Cloudflare's official starter.
-- **Drizzle ORM** keeps the SQLite schema typed and produces reviewable migrations.
-- **Better Auth** handles Google OAuth without introducing a hosted authentication dependency.
-- **Tailwind CSS, TypeScript, and Vitest** support the interface and verification workflow.
+Kastuli is generated with [Better-T-Stack](https://better-t-stack.dev) and records its reproducible configuration in [`bts.jsonc`](bts.jsonc):
 
-The Cloudflare starter currently pins React Router 7. Keep React Router and `@react-router/dev` on the same version when upgrading.
+- **React Router** web application
+- **Hono** API Worker
+- **tRPC** end-to-end API contracts
+- **Cloudflare Workers and D1**, provisioned with Alchemy
+- **Drizzle ORM** and reviewed SQL migrations
+- **Better Auth** with Google OAuth and an email allowlist
+- **Tailwind CSS**, a shared UI package, Biome, Vitest, and strict TypeScript
+
+The web and API run as separate Workers. Browser requests use tRPC for typed API calls and send session cookies to the Hono Worker.
 
 ## Current scope
 
-The initial migration includes:
+The baseline migration includes:
 
 - Google OAuth users, accounts, sessions, and verification records
 - Products with unique SKUs, integer minor-unit prices, and non-negative stock
 - Completed sales with idempotency keys
-- Immutable sale-line snapshots for product names, SKUs, prices, and quantities
+- Immutable sale-line snapshots for names, SKUs, prices, and quantities
 
 Multi-store support, offline sync, product variants, suppliers, discounts, taxes, returns, and staff roles are intentionally deferred.
 
@@ -32,7 +35,7 @@ Multi-store support, offline sync, product variants, suppliers, discounts, taxes
 
 - Node.js 24 or newer
 - pnpm 10 or newer
-- A Cloudflare account
+- A Cloudflare account authenticated for local Alchemy development
 - A Google OAuth web application
 
 ### 1. Install dependencies
@@ -41,101 +44,115 @@ Multi-store support, offline sync, product variants, suppliers, discounts, taxes
 pnpm install
 ```
 
-### 2. Configure local secrets
+### 2. Configure local environment files
 
 ```sh
-cp .dev.vars.example .dev.vars
+cp apps/server/.env.example apps/server/.env
+cp apps/web/.env.example apps/web/.env
+cp packages/infra/.env.example packages/infra/.env
 ```
 
-Set a secret containing at least 32 random characters, your Google OAuth credentials, and one or more comma-separated allowed email addresses.
+Set a Better Auth secret of at least 32 characters, Google OAuth credentials, one or more comma-separated allowed email addresses, and a strong Alchemy state password.
 
-For local Google OAuth, add this authorized redirect URI in Google Cloud:
+Keep these local origins aligned:
+
+```dotenv
+# apps/server/.env
+BETTER_AUTH_URL=http://localhost:3000
+CORS_ORIGIN=http://localhost:5173
+
+# apps/web/.env
+VITE_SERVER_URL=http://localhost:3000
+```
+
+Add this authorized callback URI in Google Cloud:
 
 ```text
-http://localhost:5173/api/auth/callback/google
+http://localhost:3000/api/auth/callback/google
 ```
 
-### 3. Prepare D1
+### 3. Authenticate Alchemy and start Kastuli
 
-The committed D1 identifier is a local-development placeholder. Apply the migration locally:
+Authenticate once with the Cloudflare account that owns the deployment:
 
 ```sh
-pnpm db:migrate:local
+pnpm infra:login
 ```
 
-### 4. Start Kastuli
+Then start the stack:
 
 ```sh
 pnpm dev
 ```
 
-Open `http://localhost:5173`.
+Alchemy starts the web application at `http://localhost:5173`, starts the API at `http://localhost:3000`, provisions local D1, and applies the committed migrations.
 
-## Create a Cloudflare deployment
+## Deployment
 
-Create the production database:
+Configure the production values in the same environment files or your deployment environment:
 
-```sh
-pnpm exec wrangler d1 create kastuli
-```
+- `BETTER_AUTH_URL`: canonical API Worker origin
+- `CORS_ORIGIN`: canonical web Worker origin
+- `VITE_SERVER_URL`: canonical API Worker origin
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
+- `ALLOWED_GOOGLE_EMAILS`
+- `BETTER_AUTH_SECRET`
+- `ALCHEMY_PASSWORD`
 
-Replace the placeholder `database_id` in `wrangler.json` with the returned identifier, then apply migrations:
-
-```sh
-pnpm exec wrangler d1 migrations apply kastuli --remote
-```
-
-Add the required secrets without committing their values:
-
-```sh
-pnpm exec wrangler secret put BETTER_AUTH_SECRET
-pnpm exec wrangler secret put BETTER_AUTH_URL
-pnpm exec wrangler secret put GOOGLE_CLIENT_ID
-pnpm exec wrangler secret put GOOGLE_CLIENT_SECRET
-pnpm exec wrangler secret put ALLOWED_GOOGLE_EMAILS
-```
-
-Use the production callback URL in Google Cloud:
+The production Google callback must use the API origin:
 
 ```text
-https://YOUR_DOMAIN/api/auth/callback/google
+https://YOUR_API_DOMAIN/api/auth/callback/google
 ```
 
-Deploy:
+Deploy both Workers and D1 through Alchemy:
 
 ```sh
 pnpm deploy
 ```
 
-## Development checks
+Follow the [Better-T-Stack Cloudflare and Alchemy guide](https://www.better-t-stack.dev/docs/guides/cloudflare-alchemy) when configuring Cloudflare credentials. Review the deployment plan before applying it. `pnpm destroy` removes managed infrastructure and is intentionally not part of normal development.
+
+## Development workflow
+
+Run the complete local quality gate:
 
 ```sh
-pnpm typecheck
-pnpm test
-pnpm build
-pnpm exec wrangler deploy --dry-run
+pnpm check
 ```
 
-Generate a migration after changing `app/lib/db/schema.ts`:
+This checks Biome, strict TypeScript across every workspace, Vitest, and production builds.
+
+After changing `packages/db/src/schema`, generate and review the next additive migration:
 
 ```sh
 pnpm db:generate
 ```
 
-Review generated SQL before applying it.
+The existing `packages/db/src/migrations/0000_minor_mockingbird.sql` is the baseline. Do not replace or renumber it.
 
 ## Architecture
 
-- `app/lib/db/schema.ts` owns the relational schema and database constraints.
-- `app/lib/env.server.ts` parses Worker configuration and the Google email allowlist.
-- `app/lib/auth.server.ts` composes Better Auth with D1 for each request.
-- `app/routes/api.auth.$.ts` exposes Better Auth under `/api/auth/*`.
-- `migrations/` is the production source of truth for D1 changes.
-- `workers/app.ts` is the Cloudflare composition root.
+```text
+apps/
+├── web/       React Router UI and typed tRPC client
+└── server/    Hono composition root for auth and tRPC
+packages/
+├── api/       tRPC context, authorization middleware, and routers
+├── auth/      Better Auth, Google provider, and allowlist policy
+├── db/        D1 schema and migrations
+├── env/       Cloudflare and browser environment boundaries
+├── infra/     Alchemy Cloudflare resources
+└── ui/        Shared styles and future interface primitives
+```
+
+Better Auth is mounted at `/api/auth/*`; tRPC is mounted at `/trpc/*`. Private procedures derive the user from the incoming Better Auth cookie through shared authorization middleware.
 
 ## Security model
 
-Only verified Google accounts listed in `ALLOWED_GOOGLE_EMAILS` may create users or new sessions. Better Auth keys identity through the provider account, while normalized email addresses control installation access. After removing an email, delete that user’s existing session records to revoke access immediately. Secrets belong in `.dev.vars` locally and in Cloudflare Workers secrets in production.
+Only verified Google identities listed in `ALLOWED_GOOGLE_EMAILS` may create users, create sessions, or access protected tRPC procedures. Email addresses are normalized and current allowlist membership is checked on every protected API request. Email/password authentication is disabled.
+
+Removing an email immediately blocks access to protected store data, even when the browser still holds an unexpired session cookie. Session rows expire normally and may also be deleted to invalidate those cookies. Never commit `.env` files, Alchemy state, Cloudflare credentials, or OAuth secrets.
 
 ## License
 
