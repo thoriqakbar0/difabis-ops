@@ -1,7 +1,0 @@
-{
-  "extends": "@kastuli/config/tsconfig.base.json",
-  "compilerOptions": {
-    "noEmit": true
-  },
-  "include": ["alchemy.run.ts"]
-}
