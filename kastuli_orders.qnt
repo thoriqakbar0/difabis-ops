@@ -188,6 +188,32 @@ module kastuli_orders {
                                     available: bool): MenuItemId -> MenuItem =
     catalog.set(itemId, { ...catalog.get(itemId), available: available })
 
+  pure def canCreateMenuItem(s: Shift, catalog: MenuItemId -> MenuItem,
+                             nextNumber: int, actorId: StaffId,
+                             name: str, price: int,
+                             allowedTemperatures: Set[Temperature]): bool =
+    if (not(s.staff.keys().contains(actorId))) false
+    else s.staff.get(actorId).active and
+      (s.staff.get(actorId).role == Owner or
+       s.staff.get(actorId).role == Admin) and
+      name != "" and price > 0 and
+      allowedTemperatures.size() > 0 and
+      (not(allowedTemperatures.contains(NotApplicableTemperature)) or
+       allowedTemperatures.size() == 1) and
+      nextNumber > 0 and
+      not(catalog.keys().contains(MenuItemKey(nextNumber)))
+
+  pure def applyCreateMenuItem(catalog: MenuItemId -> MenuItem,
+                               nextNumber: int, name: str, price: int,
+                               acceptsSugar: bool,
+                               allowedTemperatures: Set[Temperature]):
+                               MenuItemId -> MenuItem = {
+    val id = MenuItemKey(nextNumber)
+    catalog.put(id, { id: id, name: name, price: price,
+      available: false, acceptsSugar: acceptsSugar,
+      allowedTemperatures: allowedTemperatures })
+  }
+
   pure def canChooseServiceMode(s: Shift, b: OrderBook, mode: ServiceMode): bool =
     s.status == ShiftOpen and b.draftServiceMode != mode
 
@@ -558,6 +584,7 @@ module kastuli_orders {
                    line.sugar, line.temperature)
 
   var menu: MenuItemId -> MenuItem
+  var nextMenuNumber: int
   var orderBook: OrderBook
   var shift: Shift
 
@@ -568,7 +595,13 @@ module kastuli_orders {
     menu.keys().forall(id => menu.get(id).id == id)
 
   val menuTemperaturesDefined: bool =
-    menu.keys().forall(id => menu.get(id).allowedTemperatures.size() > 0)
+    menu.keys().forall(id =>
+      menu.get(id).allowedTemperatures.size() > 0 and
+      (not(menu.get(id).allowedTemperatures.contains(NotApplicableTemperature)) or
+       menu.get(id).allowedTemperatures.size() == 1))
+
+  val nextMenuNumberUnused: bool =
+    not(menu.keys().contains(MenuItemKey(nextMenuNumber)))
 
   val orderKeysMatchOrders: bool =
     orderBook.orders.keys().forall(id =>
@@ -711,6 +744,9 @@ module kastuli_orders {
   val coldOnlyLineSelected: bool = orderBook.draftLines.indices().exists(i =>
     orderBook.draftLines.nth(i).menuItemId == MenuItemKey(32) and
     orderBook.draftLines.nth(i).temperature == Cold)
+  val createdMenuItem: bool = menu.keys().contains(MenuItemKey(33))
+  val createdMenuItemSelected: bool = orderBook.draftLines.indices().exists(i =>
+    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(33))
   val selectedTakeaway: bool = orderBook.draftServiceMode == Takeaway
   val selectedMarker: bool = orderBook.draftMarkerNumber > 0
   val selectedLine: bool = orderBook.draftLines.length() > 0
@@ -774,6 +810,7 @@ module kastuli_orders {
         available: true, acceptsSugar: true,
         allowedTemperatures: Set(Cold) }
     ),
+    nextMenuNumber' = 33,
     orderBook' = { orders: Map(), draftLines: List(),
       draftServiceMode: DineIn, draftMarkerNumber: 0,
       nextOrderNumber: 1, nextOrderLineNumber: 1 },
@@ -798,6 +835,7 @@ module kastuli_orders {
     canStartShift(shift, leadId, scheduleId, openingCash),
     shift' = applyStartShift(shift, leadId, scheduleId, openingCash),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = orderBook,
   }
 
@@ -806,6 +844,7 @@ module kastuli_orders {
     canAddStaff(shift, actorId, role, name),
     shift' = applyAddStaff(shift, role, name),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = orderBook,
   }
 
@@ -814,6 +853,7 @@ module kastuli_orders {
     canScheduleStaff(shift, actorId, staffId, startsAt, endsAt),
     shift' = applyScheduleStaff(shift, staffId, startsAt, endsAt),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = orderBook,
   }
 
@@ -821,6 +861,19 @@ module kastuli_orders {
                              available: bool): bool = all {
     canSetMenuAvailability(shift, menu, actorId, itemId, available),
     menu' = applySetMenuAvailability(menu, itemId, available),
+    nextMenuNumber' = nextMenuNumber,
+    shift' = shift,
+    orderBook' = orderBook,
+  }
+
+  action createMenuItem(actorId: StaffId, name: str, price: int,
+                        acceptsSugar: bool,
+                        allowedTemperatures: Set[Temperature]): bool = all {
+    canCreateMenuItem(shift, menu, nextMenuNumber, actorId,
+                      name, price, allowedTemperatures),
+    menu' = applyCreateMenuItem(menu, nextMenuNumber, name, price,
+                                acceptsSugar, allowedTemperatures),
+    nextMenuNumber' = nextMenuNumber + 1,
     shift' = shift,
     orderBook' = orderBook,
   }
@@ -829,6 +882,7 @@ module kastuli_orders {
     canChooseServiceMode(shift, orderBook, mode),
     orderBook' = applyChooseServiceMode(orderBook, mode),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -836,6 +890,7 @@ module kastuli_orders {
     canChooseMarker(shift, orderBook, marker),
     orderBook' = applyChooseMarker(orderBook, marker),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -845,6 +900,7 @@ module kastuli_orders {
     orderBook' = applyAddLine(orderBook, menu, itemId, quantity,
                               sugar, temperature, extraRequest),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -855,6 +911,7 @@ module kastuli_orders {
     orderBook' = applyAdjustLine(orderBook, lineId, sugar,
                                   temperature, extraRequest),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -862,6 +919,7 @@ module kastuli_orders {
     canRemoveLine(shift, orderBook, lineId),
     orderBook' = applyRemoveLine(orderBook, lineId),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -869,6 +927,7 @@ module kastuli_orders {
     canAcceptOrder(shift, orderBook, menu),
     orderBook' = applyAcceptOrder(shift, orderBook),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -876,6 +935,7 @@ module kastuli_orders {
     canMarkReady(orderBook, orderId),
     orderBook' = applyMarkReady(orderBook, orderId),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -883,6 +943,7 @@ module kastuli_orders {
     canCompleteOrder(orderBook, orderId),
     orderBook' = applyCompleteOrder(orderBook, orderId),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -890,6 +951,7 @@ module kastuli_orders {
     canCancelOrder(shift, orderBook, orderId, reason),
     orderBook' = applyCancelOrder(orderBook, orderId, reason),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -901,6 +963,7 @@ module kastuli_orders {
     orderBook' = applyAddOrderLine(orderBook, menu, orderId, itemId,
                                    quantity, sugar, temperature, extraRequest),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -913,6 +976,7 @@ module kastuli_orders {
     orderBook' = applyAdjustOrderLine(orderBook, orderId, lineId,
                                       quantity, sugar, temperature, extraRequest),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -921,6 +985,7 @@ module kastuli_orders {
     canRemoveOrderLine(shift, orderBook, orderId, lineId),
     orderBook' = applyRemoveOrderLine(orderBook, orderId, lineId),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -929,6 +994,7 @@ module kastuli_orders {
     canChangeOrderMode(shift, orderBook, orderId, mode),
     orderBook' = applyChangeOrderMode(orderBook, orderId, mode),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -937,6 +1003,7 @@ module kastuli_orders {
     canChangeOrderMarker(shift, orderBook, orderId, marker),
     orderBook' = applyChangeOrderMarker(orderBook, orderId, marker),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     shift' = shift,
   }
 
@@ -946,6 +1013,7 @@ module kastuli_orders {
     shift' = applyRecordCashPayment(shift, orderBook, orderId,
                                     cashReceived, changeGiven),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = orderBook,
   }
 
@@ -953,6 +1021,7 @@ module kastuli_orders {
     canRecordBcaPayment(shift, orderBook, orderId, reference),
     shift' = applyRecordBcaPayment(shift, orderBook, orderId, reference),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = orderBook,
   }
 
@@ -960,6 +1029,7 @@ module kastuli_orders {
     canReportBca(shift, shiftId, reportedGross),
     shift' = applyReportBca(shift, shiftId, reportedGross),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = orderBook,
   }
 
@@ -967,6 +1037,7 @@ module kastuli_orders {
     canCloseShift(shift, orderBook, leadId, closingCash),
     shift' = applyCloseShift(shift, closingCash),
     menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
     orderBook' = clearEmptyDraft(orderBook),
   }
 
@@ -976,6 +1047,9 @@ module kastuli_orders {
     nondet marker = Set(1, 2).oneOf()
     nondet orderId = Set(OrderKey(1), OrderKey(2)).oneOf()
     any {
+      createMenuItem(StaffKey(2), "Seasonal cold drink", 18000,
+                     true, Set(Cold)),
+      setMenuAvailability(StaffKey(2), MenuItemKey(33), true),
       addStaff(StaffKey(2), Cashier, "new cashier"),
       scheduleStaff(StaffKey(2), StaffKey(3), 960, 1440),
       scheduleStaff(StaffKey(2), StaffKey(4), 480, 960),
@@ -992,6 +1066,7 @@ module kastuli_orders {
               NotApplicableTemperature, "no sauce"),
       addLine(MenuItemKey(31), 1, RegularSugar, Hot, ""),
       addLine(MenuItemKey(32), 1, RegularSugar, Cold, ""),
+      addLine(MenuItemKey(33), 1, RegularSugar, Cold, ""),
       adjustLine(OrderLineKey(1), NoSugar, Cold, "no ice"),
       removeLine(OrderLineKey(1)),
       acceptOrder,
