@@ -7,10 +7,14 @@
 // Assumptions: a completed or cancelled order releases its marker; closing a
 // shift requires every order to be completed or cancelled. IDs keep increasing.
 // The five menu entries in init are finite simulation samples, not the catalog.
+// The real 36-item catalog is in alloy/difabis_menu.als. IDs 37-38 below are
+// synthetic temperature cases; production must seed from the real catalog.
 // Cash figures are cashier-entered; a physical discrepancy needs a drawer count.
 // BCA comparison uses the gross EDC batch total for the same shift, entered separately.
 // Schedule times are absolute minutes; clock-based attendance is not modelled.
 // Menu availability is a manual sellability flag; physical stock is a separate model.
+// Service mode on an order/draft is the default for new lines. Each line keeps
+// its own fulfillment choice, so identical menu items may be served differently.
 // Excluded: bank settlement timing/fees, refunds, disputes, concurrent cashiers,
 // kitchen concurrency, and a shift handoff with unfinished orders.
 // Update this model and rerun its invariants before implementing those flows.
@@ -27,7 +31,7 @@ module kastuli_orders {
   type Temperature = Hot | Cold | RoomTemperature | NotApplicableTemperature
   type OrderStatus = InProgress | Ready | Completed | Cancelled
   type ShiftStatus = ShiftClosed | ShiftOpen
-  type StaffRole = Owner | Admin | ShiftLead | Cashier
+  type StaffRole = Owner | Admin | ShiftLead | Cashier | Barista | Pendamping
 
   type Staff = { id: StaffId, name: str, role: StaffRole, active: bool }
   // Absolute minute bounds keep ordering and overlap meaningful across days.
@@ -51,6 +55,7 @@ module kastuli_orders {
     quantity: int,
     sugar: SugarLevel,
     temperature: Temperature,
+    fulfillment: ServiceMode,
     extraRequest: str,
   }
 
@@ -251,17 +256,19 @@ module kastuli_orders {
 
   pure def makeLine(number: int, catalog: MenuItemId -> MenuItem,
                     itemId: MenuItemId, quantity: int, sugar: SugarLevel,
-                    temperature: Temperature, extraRequest: str): OrderLine =
+                    temperature: Temperature, fulfillment: ServiceMode,
+                    extraRequest: str): OrderLine =
     { id: OrderLineKey(number), menuItemId: itemId,
       unitPrice: catalog.get(itemId).price, quantity: quantity,
-      sugar: sugar, temperature: temperature, extraRequest: extraRequest }
+      sugar: sugar, temperature: temperature,
+      fulfillment: fulfillment, extraRequest: extraRequest }
 
   pure def applyAddLine(b: OrderBook, catalog: MenuItemId -> MenuItem,
                         itemId: MenuItemId, quantity: int, sugar: SugarLevel,
                         temperature: Temperature, extraRequest: str): OrderBook =
     { ...b, draftLines: b.draftLines.append(
       makeLine(b.nextOrderLineNumber, catalog, itemId, quantity,
-               sugar, temperature, extraRequest)),
+               sugar, temperature, b.draftServiceMode, extraRequest)),
       nextOrderLineNumber: b.nextOrderLineNumber + 1 }
 
   pure def lineIndexes(lines: List[OrderLine],
@@ -290,6 +297,46 @@ module kastuli_orders {
     { ...b, draftLines: b.draftLines.replaceAt(index,
       { ...current, sugar: sugar, temperature: temperature,
         extraRequest: extraRequest }) }
+  }
+
+  pure def canSetDraftLineFulfillment(s: Shift, b: OrderBook,
+                                       lineId: OrderLineId,
+                                       mode: ServiceMode): bool =
+    if (lineIndexes(b.draftLines, lineId).size() != 1) false
+    else s.status == ShiftOpen and
+      b.draftLines.nth(lineIndexes(b.draftLines, lineId).getOnlyElement())
+        .fulfillment != mode
+
+  pure def applySetDraftLineFulfillment(b: OrderBook, lineId: OrderLineId,
+                                         mode: ServiceMode): OrderBook = {
+    val index = lineIndexes(b.draftLines, lineId).getOnlyElement()
+    { ...b, draftLines: b.draftLines.replaceAt(index,
+      { ...b.draftLines.nth(index), fulfillment: mode }) }
+  }
+
+  // The editor's Save action changes one cup as a single visible update.
+  pure def canSaveDraftCup(s: Shift, b: OrderBook,
+                            catalog: MenuItemId -> MenuItem,
+                            lineId: OrderLineId, sugar: SugarLevel,
+                            temperature: Temperature,
+                            mode: ServiceMode): bool =
+    if (lineIndexes(b.draftLines, lineId).size() != 1) false
+    else {
+      val current = b.draftLines.nth(
+        lineIndexes(b.draftLines, lineId).getOnlyElement())
+      s.status == ShiftOpen and
+      modifiersFit(catalog.get(current.menuItemId), sugar, temperature) and
+      (current.sugar != sugar or current.temperature != temperature or
+       current.fulfillment != mode)
+    }
+
+  pure def applySaveDraftCup(b: OrderBook, lineId: OrderLineId,
+                              sugar: SugarLevel, temperature: Temperature,
+                              mode: ServiceMode): OrderBook = {
+    val index = lineIndexes(b.draftLines, lineId).getOnlyElement()
+    { ...b, draftLines: b.draftLines.replaceAt(index,
+      { ...b.draftLines.nth(index), sugar: sugar,
+        temperature: temperature, fulfillment: mode }) }
   }
 
   pure def canRemoveLine(s: Shift, b: OrderBook,
@@ -375,7 +422,7 @@ module kastuli_orders {
                              extraRequest: str): OrderBook = {
     val current = b.orders.get(orderId)
     val line = makeLine(b.nextOrderLineNumber, catalog, itemId, quantity,
-                        sugar, temperature, extraRequest)
+                        sugar, temperature, current.serviceMode, extraRequest)
     { ...b, orders: b.orders.set(orderId,
       { ...current, lines: current.lines.append(line),
         revision: current.revision + 1 }),
@@ -412,6 +459,60 @@ module kastuli_orders {
     val current = order.lines.nth(index)
     val updated = { ...current, quantity: quantity, sugar: sugar,
       temperature: temperature, extraRequest: extraRequest }
+    { ...b, orders: b.orders.set(orderId,
+      { ...order, lines: order.lines.replaceAt(index, updated),
+        revision: order.revision + 1 }) }
+  }
+
+  pure def canSetOrderLineFulfillment(s: Shift, b: OrderBook,
+                                       orderId: OrderId,
+                                       lineId: OrderLineId,
+                                       mode: ServiceMode): bool =
+    if (not(canEditOrder(s, b, orderId))) false
+    else {
+      val lines = b.orders.get(orderId).lines
+      val indexes = lineIndexes(lines, lineId)
+      indexes.size() == 1 and
+        lines.nth(indexes.getOnlyElement()).fulfillment != mode
+    }
+
+  pure def applySetOrderLineFulfillment(b: OrderBook, orderId: OrderId,
+                                         lineId: OrderLineId,
+                                         mode: ServiceMode): OrderBook = {
+    val order = b.orders.get(orderId)
+    val index = lineIndexes(order.lines, lineId).getOnlyElement()
+    val updatedLines = order.lines.replaceAt(index,
+      { ...order.lines.nth(index), fulfillment: mode })
+    { ...b, orders: b.orders.set(orderId,
+      { ...order, lines: updatedLines, revision: order.revision + 1 }) }
+  }
+
+  pure def canSaveOrderCup(s: Shift, b: OrderBook,
+                            catalog: MenuItemId -> MenuItem,
+                            orderId: OrderId, lineId: OrderLineId,
+                            sugar: SugarLevel, temperature: Temperature,
+                            mode: ServiceMode): bool =
+    if (not(canEditOrder(s, b, orderId))) false
+    else {
+      val lines = b.orders.get(orderId).lines
+      val indexes = lineIndexes(lines, lineId)
+      if (indexes.size() != 1) false
+      else {
+        val current = lines.nth(indexes.getOnlyElement())
+        modifiersFit(catalog.get(current.menuItemId), sugar, temperature) and
+        (current.sugar != sugar or current.temperature != temperature or
+         current.fulfillment != mode)
+      }
+    }
+
+  pure def applySaveOrderCup(b: OrderBook, orderId: OrderId,
+                              lineId: OrderLineId, sugar: SugarLevel,
+                              temperature: Temperature,
+                              mode: ServiceMode): OrderBook = {
+    val order = b.orders.get(orderId)
+    val index = lineIndexes(order.lines, lineId).getOnlyElement()
+    val updated = { ...order.lines.nth(index), sugar: sugar,
+      temperature: temperature, fulfillment: mode }
     { ...b, orders: b.orders.set(orderId,
       { ...order, lines: order.lines.replaceAt(index, updated),
         revision: order.revision + 1 }) }
@@ -733,25 +834,46 @@ module kastuli_orders {
 
   val openedShift: bool = shift.status == ShiftOpen
   val addedStaff: bool = shift.staff.keys().contains(StaffKey(5))
+  val addedBarista: bool = shift.staff.keys().exists(id =>
+    shift.staff.get(id).role == Barista)
+  val addedPendamping: bool = shift.staff.keys().exists(id =>
+    shift.staff.get(id).role == Pendamping)
   val scheduledCashier: bool = shift.schedule.keys().exists(id =>
     shift.schedule.get(id).staffId == StaffKey(4))
   val soldOutMenuItem: bool = menu.keys().exists(id => not(menu.get(id).available))
   val soldOutItemInDraft: bool = orderBook.draftLines.indices().exists(i =>
     not(menu.get(orderBook.draftLines.nth(i).menuItemId).available))
   val hotOnlyLineSelected: bool = orderBook.draftLines.indices().exists(i =>
-    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(31) and
+    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(37) and
     orderBook.draftLines.nth(i).temperature == Hot)
   val coldOnlyLineSelected: bool = orderBook.draftLines.indices().exists(i =>
-    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(32) and
+    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(38) and
     orderBook.draftLines.nth(i).temperature == Cold)
-  val createdMenuItem: bool = menu.keys().contains(MenuItemKey(33))
+  val createdMenuItem: bool = menu.keys().contains(MenuItemKey(39))
+  val secondCreatedMenuItem: bool = menu.keys().contains(MenuItemKey(40))
   val createdMenuItemSelected: bool = orderBook.draftLines.indices().exists(i =>
-    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(33))
+    orderBook.draftLines.nth(i).menuItemId == MenuItemKey(39))
+  val createdMenuItemAccepted: bool = orderBook.orders.keys().exists(id =>
+    orderBook.orders.get(id).lines.indices().exists(i =>
+      orderBook.orders.get(id).lines.nth(i).menuItemId == MenuItemKey(39)))
   val selectedTakeaway: bool = orderBook.draftServiceMode == Takeaway
   val selectedMarker: bool = orderBook.draftMarkerNumber > 0
   val selectedLine: bool = orderBook.draftLines.length() > 0
   val adjustedLine: bool = orderBook.draftLines.indices().exists(i =>
     orderBook.draftLines.nth(i).extraRequest == "no ice")
+  val sameMenuDifferentCups: bool =
+    orderBook.draftLines.indices().exists(i =>
+      orderBook.draftLines.indices().exists(j =>
+        i != j and
+        orderBook.draftLines.nth(i).menuItemId ==
+          orderBook.draftLines.nth(j).menuItemId and
+        orderBook.draftLines.nth(i).id != orderBook.draftLines.nth(j).id and
+        orderBook.draftLines.nth(i).temperature !=
+          orderBook.draftLines.nth(j).temperature and
+        orderBook.draftLines.nth(i).sugar !=
+          orderBook.draftLines.nth(j).sugar and
+        orderBook.draftLines.nth(i).fulfillment !=
+          orderBook.draftLines.nth(j).fulfillment))
   val removedLine: bool =
     orderBook.nextOrderLineNumber - 1 > assignedLineCount(orderBook)
   val acceptedOrder: bool = orderBook.orders.keys().size() > 0
@@ -794,23 +916,23 @@ module kastuli_orders {
 
   action init: bool = all {
     menu' = Map(
-      MenuItemKey(4) -> { id: MenuItemKey(4), name: "Americano", price: 13000,
+      MenuItemKey(1) -> { id: MenuItemKey(1), name: "Americano", price: 13000,
         available: true, acceptsSugar: true,
         allowedTemperatures: Set(Hot, Cold) },
-      MenuItemKey(10) -> { id: MenuItemKey(10), name: "Kopi Susu Aren", price: 15000,
+      MenuItemKey(8) -> { id: MenuItemKey(8), name: "Kopi Susu Aren", price: 15000,
         available: true, acceptsSugar: true,
         allowedTemperatures: Set(Hot, Cold) },
-      MenuItemKey(27) -> { id: MenuItemKey(27), name: "Mix Platter", price: 15000,
+      MenuItemKey(30) -> { id: MenuItemKey(30), name: "Mix Platter", price: 16000,
         available: true, acceptsSugar: false,
         allowedTemperatures: Set(NotApplicableTemperature) },
-      MenuItemKey(31) -> { id: MenuItemKey(31), name: "Hot-only sample", price: 10000,
+      MenuItemKey(37) -> { id: MenuItemKey(37), name: "Hot-only sample", price: 10000,
         available: true, acceptsSugar: true,
         allowedTemperatures: Set(Hot) },
-      MenuItemKey(32) -> { id: MenuItemKey(32), name: "Cold-only sample", price: 10000,
+      MenuItemKey(38) -> { id: MenuItemKey(38), name: "Cold-only sample", price: 10000,
         available: true, acceptsSugar: true,
         allowedTemperatures: Set(Cold) }
     ),
-    nextMenuNumber' = 33,
+    nextMenuNumber' = 39,
     orderBook' = { orders: Map(), draftLines: List(),
       draftServiceMode: DineIn, draftMarkerNumber: 0,
       nextOrderNumber: 1, nextOrderLineNumber: 1 },
@@ -915,6 +1037,27 @@ module kastuli_orders {
     shift' = shift,
   }
 
+  action setDraftLineFulfillment(lineId: OrderLineId,
+                                  mode: ServiceMode): bool = all {
+    canSetDraftLineFulfillment(shift, orderBook, lineId, mode),
+    orderBook' = applySetDraftLineFulfillment(orderBook, lineId, mode),
+    menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
+    shift' = shift,
+  }
+
+  action saveDraftCup(lineId: OrderLineId, sugar: SugarLevel,
+                       temperature: Temperature,
+                       mode: ServiceMode): bool = all {
+    canSaveDraftCup(shift, orderBook, menu, lineId,
+                    sugar, temperature, mode),
+    orderBook' = applySaveDraftCup(orderBook, lineId,
+                                   sugar, temperature, mode),
+    menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
+    shift' = shift,
+  }
+
   action removeLine(lineId: OrderLineId): bool = all {
     canRemoveLine(shift, orderBook, lineId),
     orderBook' = applyRemoveLine(orderBook, lineId),
@@ -975,6 +1118,29 @@ module kastuli_orders {
                        quantity, sugar, temperature, extraRequest),
     orderBook' = applyAdjustOrderLine(orderBook, orderId, lineId,
                                       quantity, sugar, temperature, extraRequest),
+    menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
+    shift' = shift,
+  }
+
+  action setOrderLineFulfillment(orderId: OrderId,
+                                  lineId: OrderLineId,
+                                  mode: ServiceMode): bool = all {
+    canSetOrderLineFulfillment(shift, orderBook, orderId, lineId, mode),
+    orderBook' = applySetOrderLineFulfillment(orderBook, orderId,
+                                              lineId, mode),
+    menu' = menu,
+    nextMenuNumber' = nextMenuNumber,
+    shift' = shift,
+  }
+
+  action saveOrderCup(orderId: OrderId, lineId: OrderLineId,
+                       sugar: SugarLevel, temperature: Temperature,
+                       mode: ServiceMode): bool = all {
+    canSaveOrderCup(shift, orderBook, menu, orderId,
+                    lineId, sugar, temperature, mode),
+    orderBook' = applySaveOrderCup(orderBook, orderId, lineId,
+                                   sugar, temperature, mode),
     menu' = menu,
     nextMenuNumber' = nextMenuNumber,
     shift' = shift,
@@ -1049,34 +1215,42 @@ module kastuli_orders {
     any {
       createMenuItem(StaffKey(2), "Seasonal cold drink", 18000,
                      true, Set(Cold)),
-      setMenuAvailability(StaffKey(2), MenuItemKey(33), true),
+      setMenuAvailability(StaffKey(2), MenuItemKey(39), true),
       addStaff(StaffKey(2), Cashier, "new cashier"),
+      addStaff(StaffKey(2), Barista, "new barista"),
+      addStaff(StaffKey(2), Pendamping, "new pendamping"),
       scheduleStaff(StaffKey(2), StaffKey(3), 960, 1440),
       scheduleStaff(StaffKey(2), StaffKey(4), 480, 960),
-      setMenuAvailability(StaffKey(3), MenuItemKey(4), false),
-      setMenuAvailability(StaffKey(3), MenuItemKey(4), true),
+      setMenuAvailability(StaffKey(3), MenuItemKey(1), false),
+      setMenuAvailability(StaffKey(3), MenuItemKey(1), true),
       startShift(StaffKey(3), 1, openingCash),
       startShift(StaffKey(3), 2, openingCash),
       chooseServiceMode(Takeaway),
       chooseServiceMode(DineIn),
       chooseMarker(marker),
-      addLine(MenuItemKey(4), 1, RegularSugar, Hot, ""),
-      addLine(MenuItemKey(10), 1, LessSugar, Cold, "less ice"),
-      addLine(MenuItemKey(27), 1, NotApplicableSugar,
+      addLine(MenuItemKey(1), 1, RegularSugar, Hot, ""),
+      addLine(MenuItemKey(8), 1, LessSugar, Cold, "less ice"),
+      addLine(MenuItemKey(8), 1, RegularSugar, Hot, ""),
+      addLine(MenuItemKey(30), 1, NotApplicableSugar,
               NotApplicableTemperature, "no sauce"),
-      addLine(MenuItemKey(31), 1, RegularSugar, Hot, ""),
-      addLine(MenuItemKey(32), 1, RegularSugar, Cold, ""),
-      addLine(MenuItemKey(33), 1, RegularSugar, Cold, ""),
+      addLine(MenuItemKey(37), 1, RegularSugar, Hot, ""),
+      addLine(MenuItemKey(38), 1, RegularSugar, Cold, ""),
+      addLine(MenuItemKey(39), 1, RegularSugar, Cold, ""),
       adjustLine(OrderLineKey(1), NoSugar, Cold, "no ice"),
+      setDraftLineFulfillment(OrderLineKey(1), Takeaway),
+      setDraftLineFulfillment(OrderLineKey(2), Takeaway),
+      saveDraftCup(OrderLineKey(1), NoSugar, Cold, DineIn),
       removeLine(OrderLineKey(1)),
       acceptOrder,
       markReady(orderId),
       completeOrder(orderId),
       cancelOrder(orderId, "customer requested cancellation"),
-      addOrderLine(orderId, MenuItemKey(27), 1, NotApplicableSugar,
+      addOrderLine(orderId, MenuItemKey(30), 1, NotApplicableSugar,
                    NotApplicableTemperature, "no sauce"),
       adjustOrderLine(orderId, OrderLineKey(1), 2, LessSugar,
                       Cold, "less ice"),
+      setOrderLineFulfillment(orderId, OrderLineKey(1), Takeaway),
+      saveOrderCup(orderId, OrderLineKey(1), LessSugar, Cold, Takeaway),
       removeOrderLine(orderId, OrderLineKey(2)),
       changeOrderMode(orderId, Takeaway),
       changeOrderMode(orderId, DineIn),
