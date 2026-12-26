@@ -1,5 +1,8 @@
 # Kastuli
 
+> [!WARNING]
+> **Deprecated.** Kastuli is no longer maintained. The code and models remain available for reference. Please avoid using it for new deployments.
+
 I’d like two coffees please. I’ll have mine here and take the other one with me.
 
 There goes my idea of putting a `DineIn` or `Takeaway` field on an order.
@@ -39,4 +42,4 @@ I’ve left Google’s redirects, cookies, database timing and deployment out of
 | Forecasting | `kastuli_forecast.qnt` |
 | Menu, roles and navigation | `alloy/` |
 
-If you’re going to change any of this I’d appreciate a change to the model first. I run `quint typecheck` and `quint run` on the Quint files and `alloy exec` on the Alloy ones. The checks are bounded. I haven’t exhausted the possibilities of even a fairly modest coffee order.
+I ran `quint typecheck` and `quint run` on the Quint files and `alloy exec` on the Alloy ones. The checks are bounded. I haven’t exhausted the possibilities of even a fairly modest coffee order.
